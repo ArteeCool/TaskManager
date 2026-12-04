@@ -18,6 +18,9 @@ jobs:
       SSH_USER: ${{ secrets.SSH_USER || 'root' }}
       SSH_PORT: ${{ secrets.SSH_PORT || '22' }}
       DEPLOY_DIR: ${{ vars.DEPLOY_DIR || '/opt/taskmanager' }}
+      # Host ports for Caddy; override with repository variables if 80/443 are taken.
+      HTTP_PORT: ${{ vars.HTTP_PORT || '80' }}
+      HTTPS_PORT: ${{ vars.HTTPS_PORT || '443' }}
 
     steps:
       - uses: actions/checkout@v4
@@ -48,7 +51,11 @@ jobs:
         run: |
           # Defaults: plain HTTP on the server IP. Set the SITE_ADDRESS variable to a domain for HTTPS.
           if [ -z "$PUBLIC_URL" ]; then
-            if [ "$SITE_ADDRESS" = ":80" ]; then PUBLIC_URL="http://$SSH_HOST"; else PUBLIC_URL="https://$SITE_ADDRESS"; fi
+            if [ "$SITE_ADDRESS" = ":80" ]; then
+              PUBLIC_URL="http://$SSH_HOST"; [ "$HTTP_PORT" = "80" ] || PUBLIC_URL="$PUBLIC_URL:$HTTP_PORT"
+            else
+              PUBLIC_URL="https://$SITE_ADDRESS"; [ "$HTTPS_PORT" = "443" ] || PUBLIC_URL="$PUBLIC_URL:$HTTPS_PORT"
+            fi
           fi
           if [ -z "$COOKIE_SECURE" ]; then
             case "$PUBLIC_URL" in https://*) COOKIE_SECURE=true ;; *) COOKIE_SECURE=false ;; esac
@@ -70,6 +77,11 @@ jobs:
             echo "COOKIE_SECURE='$COOKIE_SECURE'"
             echo "SITE_ADDRESS='$SITE_ADDRESS'"
           } > .env.production
+          # Read by Docker Compose for the published ports (${HTTP_PORT} in docker-compose.prod.yml).
+          {
+            echo "HTTP_PORT=$HTTP_PORT"
+            echo "HTTPS_PORT=$HTTPS_PORT"
+          } > .env
           echo "Deploying to $PUBLIC_URL (Caddy site: $SITE_ADDRESS, secure cookies: $COOKIE_SECURE)"
 
       - name: Set up SSH
@@ -78,8 +90,15 @@ jobs:
           SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
         run: |
           install -m 700 -d ~/.ssh
-          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+          # Strip Windows line endings that sneak in when the key is pasted from a CRLF file.
+          printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/id_deploy
           chmod 600 ~/.ssh/id_deploy
+          if ! ssh-keygen -y -P "" -f ~/.ssh/id_deploy > /tmp/id_deploy.pub 2>/dev/null; then
+            echo "::error::SSH_PRIVATE_KEY is passphrase-protected or not a valid private key. Use a key created without a passphrase, and paste the private file (not the .pub)."
+            exit 1
+          fi
+          echo "Deploy key fingerprint (must match a key in the server's ~/.ssh/authorized_keys):"
+          ssh-keygen -lf /tmp/id_deploy.pub
           if [ -n "$SSH_KNOWN_HOSTS" ]; then
             printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
           else
@@ -92,13 +111,14 @@ jobs:
             Port $SSH_PORT
             IdentityFile ~/.ssh/id_deploy
             IdentitiesOnly yes
+            BatchMode yes
             ServerAliveInterval 30
           EOF
 
       - name: Upload code
         run: |
           tar czf - --exclude=node_modules --exclude=backend/.env --exclude=frontend/.env \
-            backend frontend db_init deploy docker-compose.prod.yml .env.production \
+            backend frontend db_init deploy docker-compose.prod.yml .env.production .env \
             | ssh deploy-target "set -e
                 mkdir -p '$DEPLOY_DIR'
                 cd '$DEPLOY_DIR'
@@ -111,4 +131,4 @@ jobs:
 
       - name: Clean up
         if: always()
-        run: rm -f .env.production ~/.ssh/id_deploy
+        run: rm -f .env.production .env ~/.ssh/id_deploy

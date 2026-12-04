@@ -4,6 +4,7 @@
 #   usage: restore-db.sh <dump.sql> [images.tgz]
 set -euo pipefail
 cd "$(dirname "$0")/.."
+set -a; [ -f .env ] && . ./.env; set +a
 
 DUMP="$1"
 IMAGES="${2:-}"
