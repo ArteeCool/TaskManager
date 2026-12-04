@@ -1,0 +1,20 @@
+# SITE_ADDRESS=":80"            -> plain HTTP on the server's IP
+# SITE_ADDRESS="example.com"    -> automatic HTTPS (Let's Encrypt); DNS must point here
+{$SITE_ADDRESS::80} {
+	encode zstd gzip
+
+	request_body {
+		max_size 10MB
+	}
+
+	@backend path /api/* /socket.io/*
+	handle @backend {
+		reverse_proxy backend:5678
+	}
+
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

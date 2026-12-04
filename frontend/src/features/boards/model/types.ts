@@ -28,6 +28,14 @@ export interface Task {
     board_id?: number;
     assignees?: Member[];
     comments?: Comment[];
+    tags?: Tag[];
+}
+
+export interface Tag {
+    id: number;
+    board_id: number;
+    name: string;
+    color: string;
 }
 
 export interface TaskRequest {
@@ -36,6 +44,7 @@ export interface TaskRequest {
     list_id?: number;
     position?: number;
     assignees?: number[];
+    tags?: number[];
 }
 
 export interface Member {
@@ -50,6 +59,7 @@ export interface Comment {
     task_id: number;
     author: Member;
     content: string;
+    images?: string[];
     created_at: string;
 }
 
@@ -65,6 +75,7 @@ export interface BoardWithListsResponse {
     board: BoardResponse;
     lists: ListWithTasks[];
     members: Member[];
+    tags?: Tag[];
 }
 
 export interface ListRequest {

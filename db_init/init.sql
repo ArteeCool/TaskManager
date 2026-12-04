@@ -68,3 +68,20 @@ CREATE TABLE IF NOT EXISTS task_assignees (
     user_id INT REFERENCES users(id) ON DELETE CASCADE,
     PRIMARY KEY (task_id, user_id)
 );
+
+CREATE TABLE IF NOT EXISTS tags (
+    id SERIAL PRIMARY KEY,
+    board_id INT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+    name VARCHAR(50) NOT NULL,
+    color VARCHAR(20) NOT NULL DEFAULT '#6366f1',
+    created_at TIMESTAMP DEFAULT NOW(),
+    UNIQUE (board_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS task_tags (
+    task_id INT REFERENCES tasks(id) ON DELETE CASCADE,
+    tag_id INT REFERENCES tags(id) ON DELETE CASCADE,
+    PRIMARY KEY (task_id, tag_id)
+);
+
+ALTER TABLE comments ADD COLUMN IF NOT EXISTS images TEXT[] NOT NULL DEFAULT '{}';

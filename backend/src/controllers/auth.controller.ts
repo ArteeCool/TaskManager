@@ -88,7 +88,10 @@ export const logIn = async (req: Request, res: Response) => {
         res.cookie("token", token, {
             httpOnly: true,
             sameSite: process.env.NODE_ENV === "production" ? "strict" : "lax",
-            secure: process.env.NODE_ENV === "production",
+            // HTTPS-only cookie; set COOKIE_SECURE=false when serving over plain HTTP.
+            secure: process.env.COOKIE_SECURE
+                ? process.env.COOKIE_SECURE === "true"
+                : process.env.NODE_ENV === "production",
             maxAge: 24 * 60 * 60 * 1000,
         });
 

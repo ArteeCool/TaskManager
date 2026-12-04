@@ -1,6 +1,39 @@
 import type { Comment } from "@/features/boards/model/types";
 import { Button } from "@/shared/ui";
 import { Trash2 } from "lucide-react";
+import { Fragment } from "react";
+
+const URL_RE = /((?:https?:\/\/|www\.)[^\s<>"']+)/gi;
+const TRAILING_PUNCT_RE = /[.,!?;:)\]}'"]+$/;
+
+// Turn plain-text URLs into links. React escapes everything else, so this is XSS-safe.
+const Linkified = ({ text }: { text: string }) => {
+    const parts = text.split(URL_RE);
+    return (
+        <>
+            {parts.map((part, i) => {
+                if (i % 2 === 0) return <Fragment key={i}>{part}</Fragment>;
+                const trailing = part.match(TRAILING_PUNCT_RE)?.[0] ?? "";
+                const url = trailing ? part.slice(0, -trailing.length) : part;
+                const href = url.startsWith("www.") ? `https://${url}` : url;
+                return (
+                    <Fragment key={i}>
+                        <a
+                            href={href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-primary-600 dark:text-primary-400 underline underline-offset-2 break-all hover:opacity-80"
+                            onClick={(e) => e.stopPropagation()}
+                        >
+                            {url}
+                        </a>
+                        {trailing}
+                    </Fragment>
+                );
+            })}
+        </>
+    );
+};
 
 const CommentCard = ({
     comment,
@@ -11,6 +44,8 @@ const CommentCard = ({
     onDelete?: () => void;
     canDelete?: boolean;
 }) => {
+    const images = comment.images ?? [];
+
     return (
         <>
             {comment && comment.author && (
@@ -47,11 +82,35 @@ const CommentCard = ({
                             <div className="text-xs text-gray-400 mb-2">
                                 {new Date(comment.created_at).toLocaleString()}
                             </div>
-                            <div className="bg-background/50 rounded-lg p-3 border border-border">
-                                <p className="text-sm text-foreground leading-relaxed">
-                                    {comment.content}
-                                </p>
-                            </div>
+                            {(comment.content || images.length > 0) && (
+                                <div className="bg-background/50 rounded-lg p-3 border border-border space-y-3">
+                                    {comment.content && (
+                                        <p className="text-sm text-foreground leading-relaxed whitespace-pre-wrap wrap-anywhere">
+                                            <Linkified text={comment.content} />
+                                        </p>
+                                    )}
+                                    {images.length > 0 && (
+                                        <div className="flex flex-wrap gap-2">
+                                            {images.map((src) => (
+                                                <a
+                                                    key={src}
+                                                    href={src}
+                                                    target="_blank"
+                                                    rel="noopener noreferrer"
+                                                    className="block"
+                                                >
+                                                    <img
+                                                        src={src}
+                                                        alt="Comment attachment"
+                                                        loading="lazy"
+                                                        className="h-28 max-w-[14rem] object-cover rounded-md border border-border hover:opacity-90 transition-opacity"
+                                                    />
+                                                </a>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
                         </div>
                     </div>
                 </div>

@@ -1,13 +1,12 @@
-FROM node:24.6.0-alpine
+FROM node:22-alpine
 
 WORKDIR /app
 
 COPY package*.json ./
-
-RUN npm install
+RUN npm ci --omit=dev && npm install -g tsx@4 && npm cache clean --force
 
 COPY . .
 
 EXPOSE 5678
 
-CMD ["npm", "run", "start"]
+CMD ["tsx", "src/server.ts"]

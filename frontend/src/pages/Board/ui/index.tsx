@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import { Plus, MessageSquare } from "lucide-react";
+import { Plus, MessageSquare, ImagePlus, X, Loader2 } from "lucide-react";
+import { toast } from "sonner";
 import { useGetBoardData } from "@/features/boards/lib/useBoardData";
 import { useNavigate, useParams } from "react-router";
 import type {
@@ -9,6 +10,7 @@ import type {
     ListRequest,
     ListWithTasks,
     Member,
+    Tag,
     Task,
     TaskRequest,
 } from "@/features/boards/model/types";
@@ -21,6 +23,7 @@ import {
     useBatchUpdateTasks,
     useCreateComment,
     useDeleteComment,
+    useUploadCommentImage,
 } from "@/features/boards/lib/hooks";
 import { socket } from "@/features/boards/lib/socket";
 import BoardHeaderWithMembers from "./BoardHeaderWithMembers";
@@ -39,6 +42,7 @@ import AddTaskForm from "./AddTaskForm";
 import AddListSection from "./AddListSection";
 import CommentCard from "./CommentCard";
 import AssigneesField from "./AssigneesField";
+import TagsField from "./TagsField";
 import { AnimatePresence, LayoutGroup, motion } from "motion/react";
 import type { User } from "@/features/auth/model/types";
 
@@ -53,6 +57,7 @@ const Board = () => {
             board: {} as BoardResponse,
             lists: [] as ListWithTasks[],
             members: [] as Member[],
+            tags: [] as Tag[],
         });
 
     const [targetTask, setTargetTask] = useState<Task | null>(null);
@@ -62,6 +67,9 @@ const Board = () => {
         null
     );
     const [newComment, setNewComment] = useState({ content: "" });
+    const [pendingImages, setPendingImages] = useState<string[]>([]);
+    const [uploadingImages, setUploadingImages] = useState(0);
+    const commentFileInputRef = useRef<HTMLInputElement>(null);
     const [membersModalOpen, setMembersModalOpen] = useState(false);
 
     const [dragState, setDragState] = useState({
@@ -91,6 +99,44 @@ const Board = () => {
 
     const createComment = useCreateComment();
     const deleteComment = useDeleteComment();
+    const uploadCommentImage = useUploadCommentImage();
+
+    const MAX_COMMENT_IMAGES = 10;
+
+    const handleAddImages = async (files: File[]) => {
+        const images = files.filter((f) => f.type.startsWith("image/"));
+        const room = MAX_COMMENT_IMAGES - pendingImages.length - uploadingImages;
+        if (images.length > room)
+            toast.error(`You can attach up to ${MAX_COMMENT_IMAGES} images`);
+        const batch = images.slice(0, Math.max(room, 0));
+        if (!batch.length) return;
+
+        setUploadingImages((n) => n + batch.length);
+        await Promise.all(
+            batch.map(async (file) => {
+                try {
+                    const url = await uploadCommentImage.mutateAsync(file);
+                    setPendingImages((prev) => [...prev, url]);
+                } catch (e) {
+                    toast.error(
+                        e instanceof Error ? e.message : "Failed to upload image"
+                    );
+                } finally {
+                    setUploadingImages((n) => n - 1);
+                }
+            })
+        );
+    };
+
+    const handleCommentPaste = (e: React.ClipboardEvent) => {
+        const files = Array.from(e.clipboardData.files).filter((f) =>
+            f.type.startsWith("image/")
+        );
+        if (files.length) {
+            e.preventDefault();
+            handleAddImages(files);
+        }
+    };
 
     const handleDeleteComment = (commentId: number) => {
         deleteComment.mutate(commentId);
@@ -300,9 +346,39 @@ const Board = () => {
             ...incoming,
             comments: incoming.comments ?? existing?.comments ?? [],
             assignees: incoming.assignees ?? existing?.assignees ?? [],
+            tags: incoming.tags ?? existing?.tags ?? [],
         });
 
         const socketHandlers = {
+            // A board tag was created, renamed, recolored or deleted:
+            // refresh the board list and the copies embedded in each task.
+            tagsUpdated: (tags: Tag[]) => {
+                const byId = new Map(tags.map((t) => [t.id, t]));
+                const syncTask = (task: Task): Task =>
+                    task.tags
+                        ? {
+                              ...task,
+                              tags: task.tags
+                                  .filter((t) => byId.has(t.id))
+                                  .map((t) => byId.get(t.id)!),
+                          }
+                        : task;
+
+                setCurrentBoardData((prev) =>
+                    prev
+                        ? {
+                              ...prev,
+                              tags,
+                              lists: prev.lists.map((list) => ({
+                                  ...list,
+                                  tasks: list.tasks.map(syncTask),
+                              })),
+                          }
+                        : prev
+                );
+                setTargetTask((prev) => (prev ? syncTask(prev) : prev));
+            },
+
             taskCreated: (newTask: Task) => {
                 setCurrentBoardData((prev) =>
                     prev
@@ -380,7 +456,7 @@ const Board = () => {
                         : prev
                 );
 
-                if (targetTask?.id === taskId) setTargetTask(null);
+                setTargetTask((prev) => (prev?.id === taskId ? null : prev));
             },
 
             listCreated: (newList: ListWithTasks) => {
@@ -555,11 +631,26 @@ const Board = () => {
         deleteTaskMutation.mutate(taskId);
     };
 
+    const canSubmitComment =
+        (!!newComment.content.trim() || pendingImages.length > 0) &&
+        uploadingImages === 0 &&
+        !createComment.isPending;
+
     const handleAddComment = () => {
-        if (newComment.content.trim() && user && targetTask) {
+        if (canSubmitComment && user && targetTask) {
             createComment.mutate(
-                { taskId: targetTask.id, content: newComment.content.trim() },
-                { onSuccess: () => setNewComment({ content: "" }) }
+                {
+                    taskId: targetTask.id,
+                    content: newComment.content.trim(),
+                    images: pendingImages,
+                },
+                {
+                    onSuccess: () => {
+                        setNewComment({ content: "" });
+                        setPendingImages([]);
+                    },
+                    onError: (e) => toast.error(e.message),
+                }
             );
         }
     };
@@ -650,7 +741,7 @@ const Board = () => {
     );
 
     return (
-        <div className="flex-1 bg-background p-4 md:p-6">
+        <div className="flex-1 bg-background px-4">
             <div className="max-w-full mx-auto">
                 {currentBoardData.board && (
                     <div className="flex items-center justify-between mb-6">
@@ -858,6 +949,7 @@ const Board = () => {
                         }
                         setTargetTask(null);
                         setNewComment({ content: "" });
+                        setPendingImages([]);
                     }}
                 >
                     <DialogContent className="!max-w-5xl max-h-[85vh] overflow-hidden flex flex-col">
@@ -889,6 +981,13 @@ const Board = () => {
                                     <AssigneesField
                                         targetTask={targetTask}
                                         boardData={currentBoardData}
+                                        handleUpdateTask={handleUpdateTask}
+                                    />
+
+                                    <TagsField
+                                        targetTask={targetTask}
+                                        boardId={boardId}
+                                        boardTags={currentBoardData.tags ?? []}
                                         handleUpdateTask={handleUpdateTask}
                                     />
                                 </div>
@@ -960,18 +1059,104 @@ const Board = () => {
                                                         })
                                                     }
                                                     onKeyDown={handleKeyPress}
+                                                    onPaste={handleCommentPaste}
                                                     rows={3}
                                                 />
+                                                {(pendingImages.length > 0 ||
+                                                    uploadingImages > 0) && (
+                                                    <div className="flex flex-wrap gap-2 mt-2">
+                                                        {pendingImages.map(
+                                                            (src) => (
+                                                                <div
+                                                                    key={src}
+                                                                    className="relative"
+                                                                >
+                                                                    <img
+                                                                        src={src}
+                                                                        alt="Attachment preview"
+                                                                        className="h-16 w-16 object-cover rounded-md border border-border"
+                                                                    />
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() =>
+                                                                            setPendingImages(
+                                                                                (
+                                                                                    prev
+                                                                                ) =>
+                                                                                    prev.filter(
+                                                                                        (
+                                                                                            p
+                                                                                        ) =>
+                                                                                            p !==
+                                                                                            src
+                                                                                    )
+                                                                            )
+                                                                        }
+                                                                        className="absolute -top-1.5 -right-1.5 bg-background border border-border rounded-full p-0.5 hover:text-destructive"
+                                                                        aria-label="Remove image"
+                                                                    >
+                                                                        <X className="w-3 h-3" />
+                                                                    </button>
+                                                                </div>
+                                                            )
+                                                        )}
+                                                        {Array.from({
+                                                            length: uploadingImages,
+                                                        }).map((_, i) => (
+                                                            <div
+                                                                key={`uploading-${i}`}
+                                                                className="h-16 w-16 rounded-md border border-dashed border-border flex items-center justify-center"
+                                                            >
+                                                                <Loader2 className="w-4 h-4 animate-spin text-muted-foreground" />
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                )}
                                                 <div className="flex justify-between items-center mt-2">
-                                                    <span className="text-xs text-muted-foreground">
-                                                        Ctrl + Enter to submit
-                                                    </span>
+                                                    <div className="flex items-center gap-2">
+                                                        <input
+                                                            ref={
+                                                                commentFileInputRef
+                                                            }
+                                                            type="file"
+                                                            accept="image/png,image/jpeg,image/gif,image/webp"
+                                                            multiple
+                                                            hidden
+                                                            onChange={(e) => {
+                                                                handleAddImages(
+                                                                    Array.from(
+                                                                        e.target
+                                                                            .files ??
+                                                                            []
+                                                                    )
+                                                                );
+                                                                e.target.value =
+                                                                    "";
+                                                            }}
+                                                        />
+                                                        <Button
+                                                            type="button"
+                                                            variant="ghost"
+                                                            className="h-8 px-2"
+                                                            onClick={() =>
+                                                                commentFileInputRef.current?.click()
+                                                            }
+                                                            aria-label="Attach photo"
+                                                        >
+                                                            <ImagePlus className="w-4 h-4" />
+                                                        </Button>
+                                                        <span className="text-xs text-muted-foreground">
+                                                            Ctrl + Enter to
+                                                            submit · paste
+                                                            images or links
+                                                        </span>
+                                                    </div>
                                                     <Button
                                                         onClick={
                                                             handleAddComment
                                                         }
                                                         disabled={
-                                                            !newComment.content.trim()
+                                                            !canSubmitComment
                                                         }
                                                         className="bg-primary-600 hover:bg-primary-700 text-primary-foreground"
                                                     >

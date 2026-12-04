@@ -1,7 +1,7 @@
 // hooks.ts
 import { useMutation, useQuery } from "@tanstack/react-query";
 import axios from "axios";
-import type { ListRequest, Task, TaskRequest } from "../model/types";
+import type { ListRequest, Tag, Task, TaskRequest } from "../model/types";
 import { queryClient } from "@/app/providers/QueryProvider/query/queryClient";
 
 const apiClient = axios.create({
@@ -9,7 +9,7 @@ const apiClient = axios.create({
     withCredentials: true,
 });
 
-const handleApiError = (error: unknown, defaultMessage: string) => {
+const handleApiError = (error: unknown, defaultMessage: string): never => {
     if (axios.isAxiosError(error)) {
         throw new Error(
             error.response?.data?.message || error.message || defaultMessage
@@ -163,7 +163,11 @@ export const useDeleteTask = () => {
 
 export const useCreateComment = () => {
     return useMutation({
-        mutationFn: async (data: { taskId: number; content: string }) => {
+        mutationFn: async (data: {
+            taskId: number;
+            content: string;
+            images?: string[];
+        }) => {
             try {
                 const response = await apiClient.post(
                     `${
@@ -281,6 +285,56 @@ export const useCancelInvite = () => {
                 return response.data;
             } catch (error) {
                 handleApiError(error, "Failed to cancel invite");
+            }
+        },
+    });
+};
+
+export const useUploadCommentImage = () => {
+    return useMutation({
+        mutationFn: async (file: File): Promise<string> => {
+            const form = new FormData();
+            form.append("image", file);
+            try {
+                const response = await apiClient.post(
+                    "/api/tasks/comments/upload-image",
+                    form
+                );
+                return response.data.url;
+            } catch (error) {
+                return handleApiError(error, "Failed to upload image");
+            }
+        },
+    });
+};
+
+export const useCreateTag = () => {
+    return useMutation({
+        mutationFn: async (data: {
+            boardId: number;
+            name: string;
+            color: string;
+        }): Promise<Tag> => {
+            try {
+                const response = await apiClient.post("/api/tags/create", data);
+                return response.data.tag;
+            } catch (error) {
+                return handleApiError(error, "Failed to create tag");
+            }
+        },
+    });
+};
+
+export const useDeleteTag = () => {
+    return useMutation({
+        mutationFn: async (tagId: number) => {
+            try {
+                const response = await apiClient.delete(
+                    `/api/tags/delete/${tagId}`
+                );
+                return response.data;
+            } catch (error) {
+                handleApiError(error, "Failed to delete tag");
             }
         },
     });

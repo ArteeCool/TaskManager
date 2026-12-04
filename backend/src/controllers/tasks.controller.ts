@@ -61,11 +61,12 @@ export const updateTaskBatch = async (req: MutatedRequest, res: Response) => {
             list_id?: number;
             position?: number;
             assignees?: number[];
+            tags?: number[];
         }[] = req.body;
 
-        tasks.forEach((t) => console.log(t));
-
         if (!userId) return res.status(401).json({ message: "Unauthorized" });
+        if (!Array.isArray(tasks))
+            return res.status(400).json({ message: "Expected an array" });
 
         const updatedTasks: any[] = [];
 
@@ -134,6 +135,22 @@ export const updateTaskBatch = async (req: MutatedRequest, res: Response) => {
                 }
             }
 
+            if (Array.isArray(task.tags)) {
+                const tagIds = task.tags
+                    .map(Number)
+                    .filter((id) => Number.isInteger(id));
+                await queryDB("DELETE FROM task_tags WHERE task_id = $1", [
+                    taskId,
+                ]);
+                // Only tags that belong to this task's board can be attached.
+                await queryDB(
+                    `INSERT INTO task_tags (task_id, tag_id)
+                     SELECT $1, id FROM tags WHERE id = ANY($2::int[]) AND board_id = $3
+                     ON CONFLICT DO NOTHING`,
+                    [taskId, tagIds, boardId]
+                );
+            }
+
             const fullTaskRes = await queryDB(
                 "SELECT * FROM tasks WHERE id = $1",
                 [taskId]
@@ -143,12 +160,19 @@ export const updateTaskBatch = async (req: MutatedRequest, res: Response) => {
                 [taskId]
             );
             const assignees = assigneesRes?.rows.map((r) => r.user_id) || [];
+            const tagsRes = await queryDB(
+                `SELECT tg.id, tg.board_id, tg.name, tg.color
+                 FROM task_tags tt JOIN tags tg ON tg.id = tt.tag_id
+                 WHERE tt.task_id = $1 ORDER BY tg.name`,
+                [taskId]
+            );
 
             if (fullTaskRes?.rows[0]) {
                 updatedTasks.push({
                     ...fullTaskRes.rows[0],
                     board_id: boardId,
                     assignees,
+                    tags: tagsRes?.rows || [],
                 });
             }
         }

@@ -14,6 +14,7 @@ import tasksRouter from "./routes/tasks.route.ts";
 import listsRouter from "./routes/lists.route.ts";
 import invitationController from "./routes/invitation.route.ts";
 import tasksCommentsRouter from "./routes/task.comments.route.ts";
+import tagsRouter from "./routes/tags.route.ts";
 
 import { initSocket } from "./websockets/board.socket.ts";
 
@@ -23,6 +24,9 @@ const app = express();
 const PORT = process.env.PORT || 5678;
 
 export const server = http.createServer(app);
+
+// Behind a reverse proxy (Vite in dev, Caddy in production): use the real client IP for rate limiting.
+app.set("trust proxy", 1);
 
 app.use(cookieParser());
 app.use(express.json());
@@ -51,6 +55,7 @@ app.use("/api/tasks/", tasksRouter);
 app.use("/api/lists/", listsRouter);
 app.use("/api/board-invites/", invitationController);
 app.use("/api/tasks/comments", tasksCommentsRouter);
+app.use("/api/tags/", tagsRouter);
 
 initSocket(server);
 

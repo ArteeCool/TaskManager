@@ -1,5 +1,6 @@
 import type { Task } from "@/features/boards/model/types";
 import { GripVertical, Trash2 } from "lucide-react";
+import TagBadge from "./TagBadge";
 
 const TaskItem = ({
     task,
@@ -53,6 +54,13 @@ const TaskItem = ({
                         className="text-muted-foreground mt-1 opacity-0 group-hover:opacity-100 transition-all duration-200"
                     />
                     <div className="flex-1 cursor-pointer">
+                        {task.tags && task.tags.length > 0 && (
+                            <div className="flex flex-wrap gap-1 mb-2">
+                                {task.tags.map((tag) => (
+                                    <TagBadge key={tag.id} tag={tag} size="sm" />
+                                ))}
+                            </div>
+                        )}
                         <p className="text-foreground font-medium leading-relaxed text-wrap wrap-anywhere">
                             {task.title}
                         </p>

@@ -1,0 +1,114 @@
+name: Deploy
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SSH_HOST: ${{ secrets.SSH_HOST }}
+      SSH_USER: ${{ secrets.SSH_USER || 'root' }}
+      SSH_PORT: ${{ secrets.SSH_PORT || '22' }}
+      DEPLOY_DIR: ${{ vars.DEPLOY_DIR || '/opt/taskmanager' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check required secrets
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+        run: |
+          missing=0
+          for name in SSH_HOST SSH_PRIVATE_KEY POSTGRES_PASSWORD JWT_SECRET SMTP_USER SMTP_PASS; do
+            if [ -z "${!name}" ]; then echo "::error::Missing repository secret: $name"; missing=1; fi
+          done
+          exit $missing
+
+      - name: Write .env.production
+        env:
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          SITE_ADDRESS: ${{ vars.SITE_ADDRESS || ':80' }}
+          PUBLIC_URL: ${{ vars.PUBLIC_URL }}
+          COOKIE_SECURE: ${{ vars.COOKIE_SECURE }}
+        run: |
+          # Defaults: plain HTTP on the server IP. Set the SITE_ADDRESS variable to a domain for HTTPS.
+          if [ -z "$PUBLIC_URL" ]; then
+            if [ "$SITE_ADDRESS" = ":80" ]; then PUBLIC_URL="http://$SSH_HOST"; else PUBLIC_URL="https://$SITE_ADDRESS"; fi
+          fi
+          if [ -z "$COOKIE_SECURE" ]; then
+            case "$PUBLIC_URL" in https://*) COOKIE_SECURE=true ;; *) COOKIE_SECURE=false ;; esac
+          fi
+          for v in POSTGRES_PASSWORD JWT_SECRET SMTP_USER SMTP_PASS; do
+            case "${!v}" in *"'"*|*$'\n'*) echo "::error::$v must not contain single quotes or newlines"; exit 1 ;; esac
+          done
+          umask 077
+          # Single-quoted values are taken literally by Docker Compose (no $ interpolation).
+          {
+            echo "POSTGRES_USER='postgres'"
+            echo "POSTGRES_DB='task_manager'"
+            echo "POSTGRES_PASSWORD='$POSTGRES_PASSWORD'"
+            echo "JWT_SECRET='$JWT_SECRET'"
+            echo "SMTP_USER='$SMTP_USER'"
+            echo "SMTP_PASS='$SMTP_PASS'"
+            echo "SERVER_URL='$PUBLIC_URL'"
+            echo "CLIENT_URL='$PUBLIC_URL'"
+            echo "COOKIE_SECURE='$COOKIE_SECURE'"
+            echo "SITE_ADDRESS='$SITE_ADDRESS'"
+          } > .env.production
+          echo "Deploying to $PUBLIC_URL (Caddy site: $SITE_ADDRESS, secure cookies: $COOKIE_SECURE)"
+
+      - name: Set up SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          if [ -n "$SSH_KNOWN_HOSTS" ]; then
+            printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" > ~/.ssh/known_hosts 2>/dev/null
+          fi
+          cat > ~/.ssh/config <<EOF
+          Host deploy-target
+            HostName $SSH_HOST
+            User $SSH_USER
+            Port $SSH_PORT
+            IdentityFile ~/.ssh/id_deploy
+            IdentitiesOnly yes
+            ServerAliveInterval 30
+          EOF
+
+      - name: Upload code
+        run: |
+          tar czf - --exclude=node_modules --exclude=backend/.env --exclude=frontend/.env \
+            backend frontend db_init deploy docker-compose.prod.yml .env.production \
+            | ssh deploy-target "set -e
+                mkdir -p '$DEPLOY_DIR'
+                cd '$DEPLOY_DIR'
+                rm -rf backend frontend db_init deploy
+                tar xzf -
+                chmod 600 .env.production"
+
+      - name: Build and start
+        run: ssh deploy-target "bash '$DEPLOY_DIR/deploy/remote-deploy.sh'"
+
+      - name: Clean up
+        if: always()
+        run: rm -f .env.production ~/.ssh/id_deploy

@@ -1,6 +1,7 @@
 import type { Response } from "express";
 import type { MutatedRequest } from "../types/auth.types.ts";
 import { queryDB } from "../database/db.ts";
+import { getBoardTags } from "./tags.controller.ts";
 
 export const createBoard = async (req: MutatedRequest, res: Response) => {
     const userId = req.user?.id;
@@ -174,6 +175,10 @@ export const getBoard = async (req: MutatedRequest, res: Response) => {
                     avatarurl: string;
                 }>
             > = {};
+            const tagsMap: Record<
+                number,
+                { id: number; board_id: number; name: string; color: string }[]
+            > = {};
             let commentsMap:
                 | {
                       id: number;
@@ -203,6 +208,7 @@ export const getBoard = async (req: MutatedRequest, res: Response) => {
                         c.id,
                         c.task_id,
                         c.content,
+                        c.images,
                         c.created_at,
                         u.id as user_id,
                         u.fullname,
@@ -211,6 +217,7 @@ export const getBoard = async (req: MutatedRequest, res: Response) => {
                     FROM comments c
                     LEFT JOIN users u ON u.id = c.user_id
                     WHERE c.task_id = ANY($1::int[])
+                    ORDER BY c.created_at ASC
                     `,
                     [taskIds]
                 );
@@ -226,10 +233,22 @@ export const getBoard = async (req: MutatedRequest, res: Response) => {
                     });
                 });
 
+                const taskTagsRes = await queryDB(
+                    `SELECT tt.task_id, tg.id, tg.board_id, tg.name, tg.color
+                     FROM task_tags tt JOIN tags tg ON tg.id = tt.tag_id
+                     WHERE tt.task_id = ANY($1::int[])
+                     ORDER BY tg.name`,
+                    [taskIds]
+                );
+                taskTagsRes?.rows.forEach(({ task_id, ...tag }) => {
+                    (tagsMap[task_id] ??= []).push(tag);
+                });
+
                 commentsMap = commentsRes?.rows.map((c) => ({
                     id: c.id,
                     task_id: c.task_id,
                     content: c.content,
+                    images: c.images ?? [],
                     created_at: c.created_at,
                     author: {
                         id: c.user_id,
@@ -243,6 +262,7 @@ export const getBoard = async (req: MutatedRequest, res: Response) => {
             tasks = tasks.map((task) => ({
                 ...task,
                 assignees: assigneesMap[task.id] || [],
+                tags: tagsMap[task.id] || [],
                 comments: (commentsMap ?? []).filter(
                     (c) => c.task_id === task.id
                 ),
@@ -278,6 +298,7 @@ export const getBoard = async (req: MutatedRequest, res: Response) => {
             },
             lists: listsWithTasks,
             members,
+            tags: await getBoardTags(boardId),
         });
     } catch (error) {
         console.error("Error fetching board with lists and tasks:", error);

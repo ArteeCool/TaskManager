@@ -14,6 +14,7 @@ const getTaskWithComments = async (taskId: number) => {
             c.id,
             c.task_id,
             c.content,
+            c.images,
             c.created_at,
             json_build_object(
                 'id', u.id,
@@ -34,25 +35,56 @@ const getTaskWithComments = async (taskId: number) => {
     };
 };
 
+// Uploaded files are served from /api/images; comments may only reference those.
+const IMAGE_PATH_RE = /^\/api\/images\/[\w-]+\.(jpe?g|png|gif|webp)$/i;
+const MAX_IMAGES = 10;
+
+export const uploadCommentImage = async (req: MutatedRequest, res: Response) => {
+    if (!req.user?.id) return res.status(401).json({ message: "Unauthorized" });
+    if (!req.file) return res.status(400).json({ message: "No image uploaded" });
+    return res.status(201).json({ url: `/api/images/${req.file.filename}` });
+};
+
 export const createTaskComment = async (req: MutatedRequest, res: Response) => {
     const userId = req.user?.id;
-    const { taskId, content } = req.body;
+    const { taskId } = req.body;
+    const content = typeof req.body.content === "string" ? req.body.content.trim() : "";
+    const images: unknown = req.body.images ?? [];
 
     try {
         if (!userId) return res.status(401).json({ message: "Unauthorized" });
         if (!taskId)
             return res.status(400).json({ message: "Task ID is required" });
-        if (!content)
-            return res.status(400).json({ message: "Content is required" });
+        if (
+            !Array.isArray(images) ||
+            images.length > MAX_IMAGES ||
+            !images.every((i) => typeof i === "string" && IMAGE_PATH_RE.test(i))
+        )
+            return res.status(400).json({ message: "Invalid images" });
+        if (!content && images.length === 0)
+            return res
+                .status(400)
+                .json({ message: "Comment needs text or an image" });
+
+        const memberRes = await queryDB(
+            `SELECT 1 FROM tasks t
+             JOIN lists l ON l.id = t.list_id
+             JOIN board_users bu ON bu.board_id = l.board_id
+             WHERE t.id = $1 AND bu.user_id = $2`,
+            [taskId, userId]
+        );
+        if (!memberRes?.rows.length)
+            return res.status(403).json({ message: "Not your board" });
 
         const result = await queryDB(
-            `INSERT INTO comments (task_id, user_id, content)
-             VALUES ($1, $2, $3)
-             RETURNING 
+            `INSERT INTO comments (task_id, user_id, content, images)
+             VALUES ($1, $2, $3, $4)
+             RETURNING
                  id,
                  task_id,
                  user_id,
                  content,
+                 images,
                  created_at,
                  (SELECT json_build_object(
                      'id', users.id,
@@ -60,7 +92,7 @@ export const createTaskComment = async (req: MutatedRequest, res: Response) => {
                      'email', users.email,
                      'avatarurl', users.avatarurl
                  ) FROM users WHERE users.id = $2) as author`,
-            [taskId, userId, content]
+            [taskId, userId, content, images]
         );
 
         const comment = result?.rows[0];
